@@ -20,6 +20,40 @@ function install() {
   Logger.log('Daily reminder trigger installed. Emails left today: ' + MailApp.getRemainingDailyQuota());
 }
 
+/* ---------- tests: pick one in the editor's function menu and click Run ---------- */
+
+// Sends a sample reminder email (made-up bills) to YOUR Gmail, the account that owns this script.
+function testSend() {
+  const me = Session.getEffectiveUser().getEmail();
+  const today = new Date();
+  const inDays = n => new Date(today.getTime() + n * 864e5);
+  const rec = { name: '', currency: '₱' };
+  const hits = [
+    { b: { name: 'Meralco (sample)', amount: 2500 }, days: 0, due: inDays(0) },
+    { b: { name: 'Wifi (sample)', amount: 1699 }, days: 1, due: inDays(1) },
+    { b: { name: 'Rent (sample)', amount: 8000 }, days: 3, due: inDays(3) },
+  ];
+  sendReminderEmail(me, rec, hits, '🌸 [TEST] ');
+  Logger.log('Sample reminder sent to ' + me + '. Emails left today: ' + MailApp.getRemainingDailyQuota());
+}
+
+// Runs the real morning job right now (only emails bills that are actually due soon and unpaid).
+function testRunNow() {
+  sendReminders();
+  Logger.log('Ran sendReminders(). Saved planners: ' + listPlanners().join(', '));
+}
+
+// Shows which emails are saved and whether they confirmed.
+function listPlanners() {
+  const all = PropertiesService.getScriptProperties().getProperties();
+  const out = Object.keys(all).filter(k => k.indexOf('u:') === 0).map(k => {
+    const rec = JSON.parse(all[k]);
+    return k.slice(2) + (rec.confirmed ? ' ✓ confirmed' : ' (waiting for confirm)') + ', ' + (rec.bills || []).length + ' bill(s)';
+  });
+  Logger.log(out.length ? out.join('\n') : 'No planners saved yet.');
+  return out;
+}
+
 /* ---------- the planner talks to this ---------- */
 function doPost(e) {
   let req;
@@ -76,6 +110,7 @@ function doPost(e) {
 /* ---------- confirm link ---------- */
 function doGet(e) {
   const p = (e && e.parameter) || {};
+  if (p.ping) return json({ ok: true, service: 'planner-reminders', version: 2 });
   if (p.confirm && p.t) {
     const props = PropertiesService.getScriptProperties();
     const id = 'u:' + String(p.confirm).toLowerCase();
@@ -97,25 +132,28 @@ function sendReminders() {
     const rec = JSON.parse(all[k]);
     if (!rec.confirmed) return;
     const hits = billsToRemind(rec);
-    if (!hits.length) return;
-    const first = hits[0];
-    const subject = hits.length === 1
-      ? '🌸 Bill reminder: ' + first.b.name + ' is ' + dueText(first.days)
-      : '🌸 ' + hits.length + ' bills coming up';
-    const lines = hits.map(h => '• ' + h.b.name + (h.b.amount ? ' — ' + money(rec, h.b.amount) : '') + ' — ' + dueText(h.days) + ' (' + fmt(h.due) + ')');
-    const rows = hits.map(h =>
-      '<tr><td style="padding:8px 10px;border-bottom:1px dashed #f0d6da"><b>' + esc(h.b.name) + '</b></td>' +
-      '<td style="padding:8px 10px;border-bottom:1px dashed #f0d6da">' + (h.b.amount ? esc(money(rec, h.b.amount)) : '') + '</td>' +
-      '<td style="padding:8px 10px;border-bottom:1px dashed #f0d6da;color:#a3455c">' + dueText(h.days) + ' · ' + fmt(h.due) + '</td></tr>').join('');
-    MailApp.sendEmail({
-      to: k.slice(2),
-      name: 'Planner ✿',
-      subject: subject,
-      body: 'Hi' + (rec.name ? ' ' + rec.name : '') + '! ♡ Bayrunon reminder:\n\n' + lines.join('\n') + '\n\nMark them paid in your planner so I stop reminding you ✿',
-      htmlBody: card('🔔 Bayrunon reminder ✿', 'hi' + (rec.name ? ' ' + esc(rec.name) : '') + '! here’s what’s coming up ♡',
-        '<table style="border-collapse:collapse;width:100%;font-size:14px">' + rows + '</table>' +
-        '<p style="margin:16px 0 0;color:#a8898f;font-size:13px">Mark them paid in your planner so I stop reminding you ✿</p>'),
-    });
+    if (hits.length) sendReminderEmail(k.slice(2), rec, hits, '🌸 ');
+  });
+}
+
+function sendReminderEmail(to, rec, hits, prefix) {
+  const first = hits[0];
+  const subject = prefix + (hits.length === 1
+    ? 'Bill reminder: ' + first.b.name + ' is ' + dueText(first.days)
+    : hits.length + ' bills coming up');
+  const lines = hits.map(h => '• ' + h.b.name + (h.b.amount ? ' — ' + money(rec, h.b.amount) : '') + ' — ' + dueText(h.days) + ' (' + fmt(h.due) + ')');
+  const rows = hits.map(h =>
+    '<tr><td style="padding:8px 10px;border-bottom:1px dashed #f0d6da"><b>' + esc(h.b.name) + '</b></td>' +
+    '<td style="padding:8px 10px;border-bottom:1px dashed #f0d6da">' + (h.b.amount ? esc(money(rec, h.b.amount)) : '') + '</td>' +
+    '<td style="padding:8px 10px;border-bottom:1px dashed #f0d6da;color:#a3455c">' + dueText(h.days) + ' · ' + fmt(h.due) + '</td></tr>').join('');
+  MailApp.sendEmail({
+    to: to,
+    name: 'Planner ✿',
+    subject: subject,
+    body: 'Hi' + (rec.name ? ' ' + rec.name : '') + '! ♡ Bayrunon reminder:\n\n' + lines.join('\n') + '\n\nMark them paid in your planner so I stop reminding you ✿',
+    htmlBody: card('🔔 Bayrunon reminder ✿', 'hi' + (rec.name ? ' ' + esc(rec.name) : '') + '! here’s what’s coming up ♡',
+      '<table style="border-collapse:collapse;width:100%;font-size:14px">' + rows + '</table>' +
+      '<p style="margin:16px 0 0;color:#a8898f;font-size:13px">Mark them paid in your planner so I stop reminding you ✿</p>'),
   });
 }
 

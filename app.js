@@ -467,6 +467,7 @@ function renderSettings() {
         <h3>💌 Email reminders</h3>
         <label>Your email<input type="email" data-set="email" value="${esc(s.email)}" placeholder="you@gmail.com" autocomplete="email" inputmode="email"></label>
         <div class="btn-row" style="margin-top:0">${emailStatusHtml()}</div>
+        ${REMINDER_URL ? '<div class="btn-row"><button class="btn sm ghost" data-act="email-ping">🔌 Test connection</button></div>' : ''}
       </section>
       <section class="card">
         <h3>Spending categories</h3>
@@ -717,6 +718,19 @@ document.addEventListener('click', ev => {
     case 'email-check':
       el.disabled = true; el.textContent = 'checking…';
       syncReminders('check');
+      return;
+    case 'email-ping':
+      el.disabled = true; el.textContent = 'testing…';
+      fetch(REMINDER_URL + (REMINDER_URL.includes('?') ? '&' : '?') + 'ping=1')
+        .then(r => r.text())
+        .then(txt => {
+          let r = null; try { r = JSON.parse(txt); } catch {}
+          alert(r && r.ok
+            ? '✓ Connected! The reminder service is reachable ✿'
+            : 'The service answered, but it’s an older version of the script. Paste the new reminders/Code.gs into Apps Script, then Deploy → Manage deployments → ✏️ → Version: New version → Deploy.');
+        })
+        .catch(() => alert('Couldn’t reach the reminder service ✿\n\nUsually this means the script isn’t public yet. In Apps Script: Deploy → Manage deployments → ✏️ → Who has access: Anyone → Version: New version → Deploy.'))
+        .finally(render);
       return;
     case 'email-test':
       el.disabled = true; el.textContent = 'sending…';

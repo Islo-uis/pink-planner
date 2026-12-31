@@ -45,6 +45,15 @@ A website on GitHub Pages can't send email by itself, so a small free **Google A
 
 Emails arrive about 8 AM on the "remind me X days before" day, the day before, the due day, and the day after if it's still unpaid.
 
+### Testing it
+
+- **See what the email looks like:** in the Apps Script editor, choose **`testSend`** in the function menu and click **Run**. A sample reminder with made-up bills goes to your own Gmail. This works even before the web app is public.
+- **Check that the planner can reach the script:** in the planner, open **Settings → Email reminders → 🔌 Test connection**.
+  - *Couldn't reach* (or a **CORS** error in the browser console) means the deployment isn't public yet. Go to **Deploy → Manage deployments → ✏️**, set *Who has access* to **Anyone**, set *Version* to **New version**, and click **Deploy**.
+  - *Older version* means you need to paste the latest `Code.gs` and deploy a **New version**.
+- **Send a real test to Eyna:** after she confirms her email, tap **Send a test email** in Settings.
+- **Run the morning job right now:** run **`testRunNow`** in the editor. It only emails bills that are actually coming up and unpaid. **`listPlanners`** shows which emails are saved and whether they confirmed. Open **View → Logs** (or *Execution log*) to see the results.
+
 **Good to know**
 - Her bill names, amounts and due days are stored in your Google Apps Script, not in the public GitHub repo. Her plans and money entries never leave her phone.
 - The script only emails an address after someone taps the confirm link sent to that address, so nobody can use it to spam people.
