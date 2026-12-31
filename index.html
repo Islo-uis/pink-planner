@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Eyna's Planner</title>
+  <meta name="theme-color" content="#f6dfe1">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&family=Nunito:wght@400;600;700&family=Shrikhand&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✿</div>
+      <div>
+        <h1 id="brand-name">Eyna's Planner</h1>
+        <p class="hello" id="hello"></p>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="Sections">
+      <button data-act="tab" data-tab="planner"><span aria-hidden="true">🗓</span><span>Planner</span></button>
+      <button data-act="tab" data-tab="money"><span aria-hidden="true">🐷</span><span>Money</span></button>
+      <button data-act="tab" data-tab="bills"><span aria-hidden="true">🔔</span><span>Bills</span></button>
+      <button data-act="tab" data-tab="settings"><span aria-hidden="true">⚙︎</span><span>Settings</span></button>
+    </nav>
+  </header>
+  <div class="stripes" aria-hidden="true"></div>
+
+  <main id="main"></main>
+
+  <footer class="foot">made with ♡ for Eyna</footer>
+
+  <dialog id="modal"></dialog>
+  <input type="file" id="importFile" accept="application/json,.json" hidden>
+
+  <script src="app.js"></script>
+</body>
+</html>

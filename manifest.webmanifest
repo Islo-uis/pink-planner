@@ -1,0 +1,12 @@
+{
+  "name": "Eyna's Planner",
+  "short_name": "Planner",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf3ee",
+  "theme_color": "#f6dfe1",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
