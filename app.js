@@ -36,7 +36,7 @@ const startOfWeek = d => addDays(d, -((d.getDay() - S.settings.weekStart + 7) % 
 function defaults() {
   return {
     version: 1,
-    settings: { name: 'Eyna', currency: '₱', weekStart: 0, notified: {} },
+    settings: { name: 'Eyna', currency: '₱', weekStart: 0, notified: {}, email: '', emailKey: '', emailStatus: '', lastSync: '' },
     categories: [
       { id: 'work', name: 'Work', color: '#8fa8d6' },
       { id: 'fam', name: 'Fam events', color: '#eea98a' },
@@ -65,7 +65,54 @@ function load() {
   catch { return defaults(); }
 }
 let S = load();
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { alert('Could not save — storage may be full or blocked.'); } };
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { alert('Could not save — storage may be full or blocked.'); } };
+const save = () => { persist(); scheduleSync(); };
+
+/* ---------- email reminders (Google Apps Script, see reminders/Code.gs) ---------- */
+const REMINDER_URL = ((window.PLANNER_CONFIG || {}).reminderUrl || '').trim();
+let syncTimer;
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncReminders(), 1200); }
+async function syncReminders(action = 'sync') {
+  const s = S.settings;
+  if (!REMINDER_URL || !s.email) return null;
+  if (!s.emailKey) s.emailKey = uid() + uid() + uid();
+  const payload = {
+    email: s.email, key: s.emailKey, name: s.name, currency: s.currency,
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila',
+    bills: S.bills.map(b => ({
+      name: b.name, amount: b.amount, dueDay: b.dueDay, remindDays: remindOf(b),
+      paid: Object.keys(b.paid || {}).filter(k => b.paid[k]).sort().slice(-3),
+    })),
+  };
+  const sig = JSON.stringify(payload);
+  if (action === 'sync' && sig === s.lastSync && s.emailStatus === 'confirmed') return null;
+  let r = null;
+  try {
+    const res = await fetch(REMINDER_URL, { method: 'POST', body: JSON.stringify({ ...payload, action }) });
+    r = await res.json();
+    if (!r.ok) s.emailStatus = 'error:' + (r.error || 'Something went wrong');
+    else { s.emailStatus = r.confirmed ? 'confirmed' : 'pending'; s.lastSync = sig; }
+  } catch { s.emailStatus = 'offline'; }
+  persist();
+  if (ui.tab === 'settings' || ui.tab === 'bills') render();
+  return r;
+}
+function forgetEmail(oldEmail) {
+  if (REMINDER_URL && oldEmail && S.settings.emailKey) {
+    fetch(REMINDER_URL, { method: 'POST', body: JSON.stringify({ action: 'remove', email: oldEmail, key: S.settings.emailKey }) }).catch(() => {});
+  }
+  Object.assign(S.settings, { emailStatus: '', lastSync: '' });
+}
+function emailStatusHtml() {
+  const s = S.settings, st = s.emailStatus || '';
+  if (!REMINDER_URL) return '<span class="pill soon">the reminder service isn’t connected yet (one-time setup in the README)</span>';
+  if (!s.email) return '<span class="muted">add your email above and you’ll get a reminder on the morning a bill is coming up ✿</span>';
+  if (st === 'confirmed') return '<span class="pill ok">✓ reminders are on · emails arrive around 8 AM</span><button class="btn sm" data-act="email-test">Send a test email</button>';
+  if (st === 'pending') return '<span class="pill soon">📬 check your inbox and tap “Yes, remind me” (peek in Spam too)</span><button class="btn sm" data-act="email-check">I’ve confirmed it</button>';
+  if (st === 'offline') return '<span class="pill overdue">couldn’t reach the reminder service</span><button class="btn sm" data-act="email-check">Try again</button>';
+  if (st.startsWith('error:')) return `<span class="pill overdue">${esc(st.slice(6))}</span><button class="btn sm" data-act="email-check">Try again</button>`;
+  return '<span class="muted">connecting…</span>';
+}
 
 const TABS = ['planner', 'money', 'bills', 'settings'];
 const ui = {
@@ -75,7 +122,6 @@ const ui = {
   hidden: new Set(),
   moneyMonth: (() => { const d = today(); d.setDate(1); return d; })(),
   bannerClosed: false,
-  includeAmounts: false,
 };
 
 /* ---------- planner data ---------- */
@@ -393,15 +439,10 @@ function renderBills() {
     </section>
     <section class="card">
       <h3>💌 Email reminders</h3>
-      <p class="muted">Get an email every morning a bill is coming up — even when the planner is closed. It runs on GitHub (free), once it's set up:</p>
-      <ol class="steps">
-        <li>Download your bills list below.</li>
-        <li>Upload it to the GitHub repo as <code>data/bills.json</code> (replace the old one).</li>
-        <li>Redo this whenever you add or change a bill.</li>
-      </ol>
-      <label class="check"><input type="checkbox" id="incAmounts" ${ui.includeAmounts ? 'checked' : ''}> include amounts (the file is public if the repo is public)</label>
-      <div class="btn-row"><button class="btn sm primary" data-act="export-bills" ${S.bills.length ? '' : 'disabled'}>Download bills.json</button></div>
-      <p class="muted" style="font-size:13px;margin-top:10px">First-time setup (email address + password secret) is in the README. Emails arrive around 8 AM.</p>
+      <p class="muted">Get an email on the morning a bill is coming up, the day before, and on the due day — even when the planner is closed. Bills you mark paid are skipped.</p>
+      ${S.settings.email ? `<p style="margin-top:10px">Sending to <b>${esc(S.settings.email)}</b></p>` : ''}
+      <div class="btn-row">${emailStatusHtml()}</div>
+      <div class="btn-row"><button class="btn sm" data-act="tab" data-tab="settings">${S.settings.email ? 'Change email' : 'Add my email'}</button></div>
     </section>
   </div>`;
 }
@@ -421,6 +462,11 @@ function renderSettings() {
             <option value="1" ${s.weekStart == 1 ? 'selected' : ''}>Monday</option>
           </select></label>
         </div>
+      </section>
+      <section class="card" id="email-card">
+        <h3>💌 Email reminders</h3>
+        <label>Your email<input type="email" data-set="email" value="${esc(s.email)}" placeholder="you@gmail.com" autocomplete="email" inputmode="email"></label>
+        <div class="btn-row" style="margin-top:0">${emailStatusHtml()}</div>
       </section>
       <section class="card">
         <h3>Spending categories</h3>
@@ -668,18 +714,21 @@ document.addEventListener('click', ev => {
     case 'notify-on':
       Notification.requestPermission().then(() => { render(); notifyDue(); });
       return;
-    case 'export-bills':
-      download('bills.json', {
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila',
-        currency: S.settings.currency,
-        updated: ymd(today()),
-        bills: S.bills.map(b => ({ name: b.name, dueDay: b.dueDay, remindDays: remindOf(b), ...(ui.includeAmounts && b.amount ? { amount: b.amount } : {}) })),
+    case 'email-check':
+      el.disabled = true; el.textContent = 'checking…';
+      syncReminders('check');
+      return;
+    case 'email-test':
+      el.disabled = true; el.textContent = 'sending…';
+      syncReminders('test').then(r => {
+        if (r && r.tested) alert('Test email sent ✿ check your inbox!');
+        else if (r && r.ok) alert('A test was sent a few minutes ago — check your inbox (and Spam) ♡');
       });
       return;
     case 'export-backup': download(`planner-backup-${ymd(today())}.json`, S); return;
     case 'import-backup': $('#importFile').click(); return;
     case 'reset':
-      if (confirm('Erase ALL plans, money entries and bills on this device? This cannot be undone (unless you have a backup).')) { S = defaults(); save(); }
+      if (confirm('Erase ALL plans, money entries and bills on this device? This cannot be undone (unless you have a backup).')) { forgetEmail(S.settings.email); S = defaults(); save(); }
       break;
     case 'add-cat': {
       const colors = ['#a8c3c9', '#c9ae96', '#b7a6d6', '#e6a6a0', '#a6cfb8'];
@@ -702,7 +751,13 @@ document.addEventListener('click', ev => {
 document.addEventListener('change', ev => {
   const t = ev.target;
   if (t.closest('dialog')) return;
-  if (t.dataset.set) {
+  if (t.dataset.set === 'email') {
+    const email = t.value.trim().toLowerCase();
+    if (email && !t.checkValidity()) { alert('That email doesn’t look right ✿'); return; }
+    if (email === S.settings.email) return;
+    forgetEmail(S.settings.email);
+    S.settings.email = email;
+  } else if (t.dataset.set) {
     S.settings[t.dataset.set] = t.dataset.set === 'weekStart' ? Number(t.value) : t.value.trim() || (t.dataset.set === 'currency' ? '₱' : '');
   } else if (t.dataset.catName) {
     const c = S.categories.find(x => x.id === t.dataset.catName); if (c) c.name = t.value.trim() || c.name;
@@ -711,8 +766,6 @@ document.addEventListener('change', ev => {
   } else if (t.id === 'moneyCats') {
     const list = t.value.split(',').map(s => s.trim()).filter(Boolean);
     if (list.length) S.moneyCats = [...new Set(list)];
-  } else if (t.id === 'incAmounts') {
-    ui.includeAmounts = t.checked; return;
   } else if (t.id === 'importFile') {
     const file = t.files[0]; t.value = '';
     if (!file) return;
@@ -755,8 +808,9 @@ async function notifyDue() {
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); notifyDue(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); notifyDue(); syncReminders(); } });
 
 render();
 notifyDue();
+syncReminders();
 })();

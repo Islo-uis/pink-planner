@@ -5,7 +5,7 @@ A soft, retro-pink planner that runs on GitHub Pages. No server and no sign-up.
 - **Planner**: day, week and month views, color-coded by category (Work, Fam events, Masters, Laag, Me time; you can rename, recolor or add your own in Settings). Plans can repeat weekly, monthly or yearly, and you can tick them off when done.
 - **Money**: log what you spend, your income and your savings. Each month shows income, spent, saved and what's left, plus a breakdown of where the money went. Savings funds (Savings, For travel, Emergency, or your own) each have a goal and a progress bar.
 - **Bills (Bayrunon)**: monthly bills with a due day. A reminder banner shows when one is close, and you can turn on pop-up notifications. Marking a bill paid also logs it as spending.
-- **Email reminders**: a daily GitHub Action emails you when a bill is coming up.
+- **Email reminders**: type your email in *Settings* and you get an email on the morning a bill is coming up. Bills you mark paid are skipped.
 
 Everything you type is saved **in the browser on that device** (localStorage). Use *Settings → Download backup* now and then, and *Restore from backup* to move to another phone or laptop.
 
@@ -14,8 +14,7 @@ Everything you type is saved **in the browser on that device** (localStorage). U
 ## 1. Put it on GitHub Pages
 
 1. Create a new repository on GitHub, for example `planner`.
-2. Upload **all** the files in this folder, keeping the folders (`.github/workflows/`, `scripts/`, `data/`).
-   The `.github` folder is hidden on a Mac. Press `Cmd + Shift + .` in Finder to show it, or push with git:
+2. Upload **all** the files in this folder, keeping the `reminders/` folder, or push with git:
    ```bash
    git init && git add . && git commit -m "Planner" && git branch -M main
    git remote add origin https://github.com/<your-username>/planner.git
@@ -26,35 +25,30 @@ Everything you type is saved **in the browser on that device** (localStorage). U
 
 On a phone, open the link and choose **Add to Home Screen** so it opens like an app.
 
-## 2. Turn on email reminders (one-time setup)
+## 2. Email reminders (one-time setup, about 5 minutes)
 
-The emails are sent by a free GitHub Action every day at **8:00 AM Philippine time**.
+A website on GitHub Pages can't send email by itself, so a small free **Google Apps Script** does it. It sends from the Gmail account you set it up with. After this, Eyna only has to type her email in **Settings**. Her bills and what's paid sync on their own.
 
-1. **Make a Gmail app password** for the Gmail account that will *send* the reminders:
-   - Turn on 2-Step Verification at <https://myaccount.google.com/security>.
-   - Go to <https://myaccount.google.com/apppasswords>, create one named "Planner", and copy the 16-letter password.
-2. In the GitHub repo, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
-   | Name | Value |
-   |---|---|
-   | `SMTP_USER` | the Gmail address that sends the email |
-   | `SMTP_PASS` | the 16-letter app password |
-   | `MAIL_TO` | the email that should *receive* reminders (separate several with commas) |
-3. **Test it:** go to **Actions → Bill reminders → Run workflow**, tick *Send a test email*, and run it. A test email should arrive within a minute.
+1. Open <https://script.google.com>, signed in with the Gmail that should **send** the reminders, and click **New project**. Name it `Planner reminders`.
+2. Delete the sample code, paste everything from [`reminders/Code.gs`](reminders/Code.gs), and click 💾 Save.
+3. In the function menu at the top, choose **`install`** and click **Run**. Google asks for permission: click **Review permissions**, pick your account, then **Advanced → Go to Planner reminders (unsafe) → Allow**. The warning appears because it's your own unpublished script. This sets up the daily 8 AM job.
+4. Click **Deploy → New deployment**. Under the gear icon choose **Web app**, then set:
+   - *Execute as*: **Me**
+   - *Who has access*: **Anyone**
 
-### Keeping the bills list up to date
+   Click **Deploy** and copy the **Web app URL** (it ends in `/exec`).
+5. On GitHub, open [`config.js`](config.js), click ✏️ edit, paste the URL between the quotes, and commit:
+   ```js
+   reminderUrl: 'https://script.google.com/macros/s/AKfy…/exec'
+   ```
+6. Open the planner, go to **Settings → Email reminders**, and type the email that should get reminders. A **confirm** email arrives; tap **Yes, remind me**. Then go back and tap **Send a test email**.
 
-The planner's data lives on your phone, so GitHub needs its own copy of the bill list:
+Emails arrive about 8 AM on the "remind me X days before" day, the day before, the due day, and the day after if it's still unpaid.
 
-1. In the planner, open **Bills** and tap **Download bills.json**.
-2. In the GitHub repo, open the `data` folder, choose **Add file → Upload files**, drop in `bills.json` (it replaces the old one), and commit.
-
-Do this again whenever you add, remove or change a bill. Paying a bill doesn't need an upload.
-
-You get an email on the "remind me X days before" day, the day before, and the day it's due.
-
-> **Privacy:** on a free GitHub account, Pages needs a **public** repo, so anyone could see `data/bills.json`. The download leaves amounts out unless you tick *include amounts*. Only bill names and due days are shared. Your plans, spending and savings never leave your device.
-
-> **Heads-up:** GitHub pauses scheduled Actions in a public repo after 60 days with no commits. If the emails stop, open **Actions → Bill reminders** and click **Enable workflow**. Uploading a new `bills.json` also counts as activity.
+**Good to know**
+- Her bill names, amounts and due days are stored in your Google Apps Script, not in the public GitHub repo. Her plans and money entries never leave her phone.
+- The script only emails an address after someone taps the confirm link sent to that address, so nobody can use it to spam people.
+- If you change `Code.gs` later, go to **Deploy → Manage deployments → ✏️ → Version: New version → Deploy**. The URL stays the same.
 
 ## Files
 
@@ -62,6 +56,5 @@ You get an email on the "remind me X days before" day, the day before, and the d
 |---|---|
 | `index.html`, `styles.css`, `app.js` | the planner |
 | `sw.js`, `manifest.webmanifest`, `icon.svg` | lets it work offline and be added to the home screen |
-| `data/bills.json` | bill list for the email reminders |
-| `scripts/send_reminders.py` | the script that sends the email |
-| `.github/workflows/bill-reminders.yml` | runs the script every morning |
+| `config.js` | where the reminder script URL goes |
+| `reminders/Code.gs` | the Google Apps Script that sends reminder emails (paste into script.google.com) |
