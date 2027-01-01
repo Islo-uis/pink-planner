@@ -66,7 +66,82 @@ function load() {
 }
 let S = load();
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { alert('Could not save — storage may be full or blocked.'); } };
-const save = () => { persist(); scheduleSync(); };
+
+/* ---------- undo / redo + daily restore points ----------
+   Every save() remembers how things looked just before, so any change can be undone.
+   The first change of each day also keeps a copy of the day-before state (last 7 days). */
+const AUTO_KEY = 'pink-planner:restore-points';
+const DEVICE_FIELDS = ['email', 'emailKey', 'emailStatus', 'lastSync', 'notified'];
+const hist = { undo: [], redo: [] };
+let lastSaved = JSON.stringify(S);
+let pendingLabel = '';
+const mark = label => { pendingLabel = label; };
+
+function keepDeviceFields(next) {
+  DEVICE_FIELDS.forEach(k => { next.settings[k] = S.settings[k]; });
+  return next;
+}
+function save() {
+  const now = JSON.stringify(S);
+  if (now === lastSaved) { pendingLabel = ''; return; }
+  const label = pendingLabel || 'Change';
+  pendingLabel = '';
+  hist.undo.push({ label, snap: lastSaved });
+  if (hist.undo.length > 50) hist.undo.shift();
+  hist.redo = [];
+  saveRestorePoint(lastSaved);
+  lastSaved = now;
+  persist(); scheduleSync(); updateUndoBar();
+  return label;
+}
+function applySnapshot(snap) {
+  S = keepDeviceFields(hydrate(JSON.parse(snap)) || defaults());
+  lastSaved = JSON.stringify(S);
+  persist(); scheduleSync(); render(); updateUndoBar();
+}
+function undo() {
+  const h = hist.undo.pop(); if (!h) return;
+  hist.redo.push({ label: h.label, snap: lastSaved });
+  applySnapshot(h.snap);
+  toast(`↶ Undid: ${h.label}`, 'redo');
+}
+function redo() {
+  const h = hist.redo.pop(); if (!h) return;
+  hist.undo.push({ label: h.label, snap: lastSaved });
+  applySnapshot(h.snap);
+  toast(`↷ Redid: ${h.label}`, 'undo');
+}
+function restorePoints() { try { return JSON.parse(localStorage.getItem(AUTO_KEY)) || []; } catch { return []; } }
+function saveRestorePoint(prevSnap) {
+  const day = ymd(today());
+  const pts = restorePoints();
+  if (pts.some(p => p.day === day)) return;          // already have today's "before" copy
+  pts.unshift({ day, at: Date.now(), snap: prevSnap });
+  while (pts.length > 7) pts.pop();
+  try { localStorage.setItem(AUTO_KEY, JSON.stringify(pts)); }
+  catch { pts.pop(); try { localStorage.setItem(AUTO_KEY, JSON.stringify(pts)); } catch {} }
+}
+
+/* small toast with an Undo / Redo button */
+let toastTimer;
+function toast(msg, action = 'undo') {
+  let t = $('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="btn sm" data-act="${action}">${action === 'undo' ? '↶ Undo' : '↷ Redo'}</button>` : ''}`;
+  t.classList.add('show'); document.body.classList.add('toasting');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.classList.remove('show'); document.body.classList.remove('toasting'); }, 6000);
+}
+function updateUndoBar() {
+  let bar = $('#undobar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'undobar'; document.body.appendChild(bar); }
+  const u = hist.undo[hist.undo.length - 1], r = hist.redo[hist.redo.length - 1];
+  bar.innerHTML = (u ? `<button class="btn sm" data-act="undo" title="Undo: ${esc(u.label)}">↶ Undo</button>` : '') +
+    (r ? `<button class="btn sm" data-act="redo" title="Redo: ${esc(r.label)}">↷ Redo</button>` : '');
+  bar.hidden = !u && !r;
+}
+/* save + show a toast that offers Undo (used for deletes and other big changes) */
+function saveWithUndo(label) { mark(label); if (save()) toast(label); }
 
 /* ---------- email reminders (Google Apps Script, see reminders/Code.gs) ---------- */
 const REMINDER_URL = ((window.PLANNER_CONFIG || {}).reminderUrl || '').trim();
@@ -128,6 +203,7 @@ const ui = {
 const cat = id => S.categories.find(c => c.id === id) || { name: 'Uncategorized', color: '#cbb5ba' };
 const isRepeat = e => e.repeat && e.repeat !== 'none';
 function occurs(e, ds) {
+  if (e.skip && e.skip[ds]) return false;
   if (e.date === ds) return true;
   if (!isRepeat(e) || ds < e.date || (e.until && ds > e.until)) return false;
   const a = parse(e.date), b = parse(ds);
@@ -244,7 +320,7 @@ function renderPlanner() {
 }
 
 function chip(e, ds) {
-  return `<span class="chip ${isDone(e, ds) ? 'done' : ''}" style="--c:${cat(e.cat).color}" data-act="edit-event" data-id="${e.id}" title="${esc(e.title)}">${e.time ? `<b>${fmtTime(e.time)}</b> ` : ''}${esc(e.title)}</span>`;
+  return `<span class="chip ${isDone(e, ds) ? 'done' : ''}" style="--c:${cat(e.cat).color}" data-act="edit-event" data-id="${e.id}" data-date="${ds}" title="${esc(e.title)}">${e.time ? `<b>${fmtTime(e.time)}</b> ` : ''}${esc(e.title)}</span>`;
 }
 const billChip = ({ b, paid }) =>
   `<span class="chip bill ${paid ? 'done' : ''}" style="--c:var(--deep)" data-act="tab" data-tab="bills" title="${esc(b.name)} bill">₱ ${esc(b.name)}</span>`;
@@ -293,7 +369,7 @@ function dayView() {
       <input type="checkbox" ${done ? 'checked' : ''} data-act="toggle-done" data-id="${e.id}" data-date="${ds}" aria-label="Mark ${esc(e.title)} done">
       <span class="time">${e.time ? fmtTime(e.time) : 'all day'}</span>
       <div class="what"><div class="t">${esc(e.title)}</div><div class="sub">${sub}</div></div>
-      <button class="btn icon sm ghost" data-act="edit-event" data-id="${e.id}" aria-label="Edit">✎</button>
+      <button class="btn icon sm ghost" data-act="edit-event" data-id="${e.id}" data-date="${ds}" aria-label="Edit">✎</button>
     </li>`;
   }).join('');
   return `<div class="day-layout">
@@ -474,6 +550,18 @@ function renderSettings() {
         <label>Separate with commas<textarea id="moneyCats" rows="3">${esc(S.moneyCats.join(', '))}</textarea></label>
       </section>
       <section class="card">
+        <h3>↶ Fix a mistake</h3>
+        <p class="muted">Tap <b>↶ Undo</b> (bottom corner) to take back your last changes one by one. Deleted something days ago? Go back to how everything looked at the start of an earlier day:</p>
+        ${(() => {
+          const pts = restorePoints();
+          if (!pts.length) return '<p class="muted" style="margin-top:10px;font-size:13px">No earlier days saved yet. One is kept automatically each day you use the planner (the last 7 days).</p>';
+          return `<div class="btn-row">${pts.map(p => {
+            const d = parse(p.day), label = `${DOW[d.getDay()]}, ${MON[d.getMonth()]} ${d.getDate()}`;
+            return `<button class="btn sm" data-act="restore-point" data-day="${p.day}" data-label="${esc(label)}">${p.day === ymd(today()) ? 'This morning' : esc(label)}</button>`;
+          }).join('')}</div>`;
+        })()}
+      </section>
+      <section class="card">
         <h3>Backup</h3>
         <p class="muted">Everything is saved in this browser only. Download a backup once in a while — and use it to move your planner to another phone or laptop.</p>
         <div class="btn-row">
@@ -499,38 +587,48 @@ function renderSettings() {
 /* ---------- modal ---------- */
 const modal = $('#modal');
 modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
-function openModal(title, body, onSave, onDelete) {
+/* onSave / onDelete return a short label for the undo history, or false to keep the form open.
+   opts.extra = { label, fn } adds a second delete-style button (e.g. "Skip just this day"). */
+function openModal(title, body, onSave, onDelete, opts = {}) {
   modal.innerHTML = `<form class="modal-form">
     <header><h3>${title}</h3><button type="button" class="x" data-close aria-label="Close">×</button></header>
     <div class="modal-body">${body}</div>
     <footer>
-      ${onDelete ? '<button type="button" class="btn sm ghost danger" data-del>Delete</button>' : ''}
+      ${onDelete ? `<button type="button" class="btn sm ghost danger" data-del>${opts.deleteLabel || 'Delete'}</button>` : ''}
+      ${opts.extra ? `<button type="button" class="btn sm ghost" data-extra>${opts.extra.label}</button>` : ''}
       <span class="sp"></span>
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" class="btn primary">Save</button>
     </footer>
   </form>`;
   const form = modal.querySelector('form');
-  form.onsubmit = ev => {
-    ev.preventDefault();
-    if (onSave(new FormData(form), form) !== false) { save(); modal.close(); render(); }
+  const finish = (label, withToast) => {
+    if (label === false) return;
+    mark(typeof label === 'string' ? label : 'Change');
+    const done = save();
+    modal.close(); render();
+    if (done && withToast) toast(done);
   };
+  form.onsubmit = ev => { ev.preventDefault(); finish(onSave(new FormData(form), form), false); };
   modal.querySelectorAll('[data-close]').forEach(b => b.onclick = () => modal.close());
-  if (onDelete) form.querySelector('[data-del]').onclick = () => { if (onDelete() !== false) { save(); modal.close(); render(); } };
+  if (onDelete) form.querySelector('[data-del]').onclick = () => finish(onDelete(), true);
+  if (opts.extra) form.querySelector('[data-extra]').onclick = () => finish(opts.extra.fn(), true);
   modal.showModal();
   const first = form.querySelector('.modal-body input:not([type=radio]):not([type=checkbox]), .modal-body select, .modal-body textarea');
   if (first && window.matchMedia('(pointer: fine)').matches) first.focus();
   return form;
 }
 
-function eventForm(e, date) {
+function eventForm(e, date, occ) {
   const isNew = !e;
   e = e || { title: '', date: date || ymd(ui.cursor), time: '', cat: S.categories[0]?.id, notes: '', repeat: 'none', until: '' };
   const reps = [['none', 'Does not repeat'], ['weekly', 'Every week'], ['monthly', 'Every month'], ['yearly', 'Every year']];
+  const skipped = Object.keys(e.skip || {}).filter(k => e.skip[k]).sort();
+  const occDate = occ && occ !== e.date && isRepeat(e) ? occ : null;
   openModal(isNew ? 'New plan ✿' : 'Edit plan', `
     <label>What's the plan?<input name="title" required value="${esc(e.title)}" placeholder="e.g. thesis consult, Lola's birthday, beach day"></label>
     <div class="row2">
-      <label>Date<input type="date" name="date" required value="${e.date}"></label>
+      <label>${isRepeat(e) ? 'Starts on' : 'Date'}<input type="date" name="date" required value="${e.date}"></label>
       <label>Time <small>(optional)</small><input type="time" name="time" value="${e.time || ''}"></label>
     </div>
     <fieldset class="swatches"><legend>Category</legend><div class="opts">${S.categories.map(c =>
@@ -539,18 +637,27 @@ function eventForm(e, date) {
       <label>Repeat<select name="repeat">${reps.map(([v, l]) => `<option value="${v}" ${e.repeat === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Until <small>(optional)</small><input type="date" name="until" value="${e.until || ''}"></label>
     </div>
+    ${skipped.length ? `<fieldset class="swatches"><legend>Skipped days <small>(untick to bring a day back)</small></legend><div class="opts">${skipped.map(d => {
+      const x = parse(d); return `<label class="sw" style="--c:var(--rose)"><input type="checkbox" name="skip" value="${d}" checked><span>${MON[x.getMonth()]} ${x.getDate()}, ${x.getFullYear()}</span></label>`; }).join('')}</div></fieldset>` : ''}
     <label>Notes<textarea name="notes" rows="2" placeholder="where, who, what to bring…">${esc(e.notes)}</textarea></label>`,
     fd => {
       const v = Object.fromEntries(fd);
       const data = { title: v.title.trim(), date: v.date, time: v.time, cat: v.cat || S.categories[0]?.id, notes: v.notes.trim(), repeat: v.repeat, until: v.repeat === 'none' ? '' : v.until };
       if (!data.title || !data.date) return false;
-      if (isNew) S.events.push({ id: uid(), done: false, doneOn: {}, ...data });
-      else Object.assign(e, data);
+      const keep = new Set(fd.getAll('skip'));
+      data.skip = Object.fromEntries(skipped.filter(d => keep.has(d)).map(d => [d, true]));
+      if (isNew) { S.events.push({ id: uid(), done: false, doneOn: {}, ...data }); return `Added “${data.title}”`; }
+      Object.assign(e, data);
+      return `Edited “${data.title}”`;
     },
     isNew ? null : () => {
-      if (!confirm(isRepeat(e) ? 'Delete this plan and all its repeats?' : 'Delete this plan?')) return false;
       S.events = S.events.filter(x => x.id !== e.id);
-    });
+      return isRepeat(e) ? `Deleted “${e.title}” and all its repeats` : `Deleted “${e.title}”`;
+    },
+    occDate ? {
+      deleteLabel: 'Delete all',
+      extra: { label: 'Skip just this day', fn: () => { e.skip = { ...(e.skip || {}), [occDate]: true }; return `Skipped “${e.title}” on ${MON[parse(occDate).getMonth()]} ${parse(occDate).getDate()}`; } },
+    } : {});
 }
 
 function txForm(t, preset = {}) {
@@ -558,6 +665,7 @@ function txForm(t, preset = {}) {
   t = t || { type: 'out', amount: '', label: '', date: ymd(today()), cat: S.moneyCats[0], fund: S.funds[0]?.id, ...preset };
   const dir = t.amount < 0 || preset.dir === 'out' ? 'out' : 'in';
   const types = [['out', 'Spent 💸'], ['in', 'Income 💰'], ['save', 'Savings 🐷']];
+  const cats = S.moneyCats.includes(t.cat) || !t.cat ? S.moneyCats : [...S.moneyCats, t.cat];
   const form = openModal(isNew ? 'New entry ✿' : 'Edit entry', `
     <div class="seg full" role="radiogroup" aria-label="Type">${types.map(([v, l]) =>
       `<label><input type="radio" name="type" value="${v}" ${t.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
@@ -566,7 +674,7 @@ function txForm(t, preset = {}) {
       <label>Date<input type="date" name="date" required value="${t.date}"></label>
     </div>
     <label>Label<input name="label" value="${esc(t.label)}" placeholder="e.g. groceries, salary, milk tea"></label>
-    <label data-show="out">Category<select name="cat">${S.moneyCats.map(c => `<option ${c === t.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <label data-show="out">Category<select name="cat">${cats.map(c => `<option ${c === t.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
     <div class="row2" data-show="save">
       <label>Fund<select name="fund">${S.funds.map(f => `<option value="${f.id}" ${f.id === t.fund ? 'selected' : ''}>${esc(f.emoji)} ${esc(f.name)}</option>`).join('')}</select></label>
       <label>Put in or take out?<select name="dir"><option value="in" ${dir === 'in' ? 'selected' : ''}>Put in</option><option value="out" ${dir === 'out' ? 'selected' : ''}>Take out</option></select></label>
@@ -578,20 +686,22 @@ function txForm(t, preset = {}) {
       if (v.type === 'save' && !S.funds.length) { alert('Make a fund first ✿'); return false; }
       if (v.type === 'save' && v.dir === 'out') amount = -amount;
       const data = { type: v.type, amount, date: v.date, label: v.label.trim(), cat: v.type === 'out' ? v.cat : '', fund: v.type === 'save' ? v.fund : '' };
-      if (isNew) S.tx.push({ id: uid(), ...data });
-      else Object.assign(t, data);
+      const name = data.label || (data.type === 'in' ? 'income' : data.type === 'save' ? 'savings' : data.cat);
+      if (isNew) { S.tx.push({ id: uid(), ...data }); return `Added ${name}`; }
+      Object.assign(t, data);
+      return `Edited ${name}`;
     },
     isNew ? null : () => {
-      if (!confirm('Delete this entry?')) return false;
       S.tx = S.tx.filter(x => x.id !== t.id);
       if (t.billRef) { const [bid, mk] = t.billRef.split('|'); const b = S.bills.find(x => x.id === bid); if (b && b.paid) delete b.paid[mk]; }
+      return `Deleted ${t.label || 'entry'}`;
     });
   const sync = () => {
     const type = form.querySelector('[name=type]:checked').value;
     form.querySelectorAll('[data-show]').forEach(el => el.hidden = el.dataset.show !== type);
   };
   form.addEventListener('change', sync); sync();
-  form.querySelector('[name=amount]').focus();
+  if (window.matchMedia('(pointer: fine)').matches) form.querySelector('[name=amount]').focus();
 }
 
 function fundForm(f) {
@@ -610,18 +720,22 @@ function fundForm(f) {
       const v = Object.fromEntries(fd);
       if (!v.name.trim()) return false;
       const data = { name: v.name.trim(), emoji: v.emoji.trim(), target: Number(v.target) || 0, color: v.color };
-      if (isNew) S.funds.push({ id: uid(), ...data }); else Object.assign(f, data);
+      if (isNew) { S.funds.push({ id: uid(), ...data }); return `Added fund “${data.name}”`; }
+      Object.assign(f, data);
+      return `Edited fund “${data.name}”`;
     },
     isNew ? null : () => {
-      if (!confirm(`Delete “${f.name}”? Its savings entries will be deleted too.`)) return false;
       S.funds = S.funds.filter(x => x.id !== f.id);
       S.tx = S.tx.filter(t => !(t.type === 'save' && t.fund === f.id));
+      return `Deleted fund “${f.name}”`;
     });
 }
 
 function billForm(b) {
   const isNew = !b;
-  b = b || { name: '', amount: '', dueDay: '', remindDays: 3, notes: '' };
+  b = b || { name: '', amount: '', dueDay: '', remindDays: 3, notes: '', paid: {} };
+  const t = today();
+  const months = Array.from({ length: 7 }, (_, i) => monthKey(new Date(t.getFullYear(), t.getMonth() - 5 + i, 1)));
   openModal(isNew ? 'New bill ✿' : 'Edit bill', `
     <div class="row2">
       <label>Bill name<input name="name" required value="${esc(b.name)}" placeholder="e.g. Meralco, wifi, rent"></label>
@@ -631,6 +745,11 @@ function billForm(b) {
       <label>Due every month on day<input name="dueDay" type="number" min="1" max="31" required value="${b.dueDay}" placeholder="1 – 31"></label>
       <label>Remind me how many days before?<input name="remindDays" type="number" min="0" max="20" required value="${b.remindDays}"></label>
     </div>
+    ${isNew ? '' : `
+    <label>Start tracking from <small>(month)</small><input name="start" type="month" value="${b.start || ''}" placeholder="YYYY-MM"></label>
+    <fieldset class="swatches"><legend>Paid months <small>(tick or untick to fix a mistake)</small></legend><div class="opts">${months.map(mk => {
+      const x = parse(mk + '-01');
+      return `<label class="sw" style="--c:#9dbf98"><input type="checkbox" name="paid" value="${mk}" ${b.paid && b.paid[mk] ? 'checked' : ''}><span>${MON[x.getMonth()]} ${String(x.getFullYear()).slice(2)}</span></label>`; }).join('')}</div></fieldset>`}
     <label>Notes <small>(optional)</small><input name="notes" value="${esc(b.notes)}" placeholder="account no. hint, where to pay…"></label>`,
     fd => {
       const v = Object.fromEntries(fd);
@@ -638,15 +757,26 @@ function billForm(b) {
       if (!v.name.trim() || !dueDay) return false;
       const data = { name: v.name.trim(), amount: Number(v.amount) || 0, dueDay, remindDays: Math.max(0, parseInt(v.remindDays, 10) || 0), notes: v.notes.trim() };
       if (isNew) {
-        const t = today();
         const thisDue = billDue(data, t.getFullYear(), t.getMonth());
         const start = thisDue < t ? monthKey(new Date(t.getFullYear(), t.getMonth() + 1, 1)) : monthKey(t);
         S.bills.push({ id: uid(), paid: {}, start, ...data });
-      } else Object.assign(b, data);
+        return `Added bill “${data.name}”`;
+      }
+      if (/^\d{4}-\d{2}$/.test(v.start || '')) data.start = v.start;
+      Object.assign(b, data);
+      const want = new Set(fd.getAll('paid'));
+      months.forEach(mk => {
+        const has = !!(b.paid && b.paid[mk]);
+        if (want.has(mk) && !has) payBill(b, mk);
+        if (!want.has(mk) && has) unpayBill(b, mk);
+      });
+      const earliest = [...want].sort()[0];
+      if (earliest && b.start && earliest < b.start) b.start = earliest;
+      return `Edited bill “${data.name}”`;
     },
     isNew ? null : () => {
-      if (!confirm(`Delete the “${b.name}” bill?`)) return false;
       S.bills = S.bills.filter(x => x.id !== b.id);
+      return `Deleted bill “${b.name}”`;
     });
 }
 
@@ -666,7 +796,8 @@ function download(name, obj) {
 function payBill(b, mk) {
   b.paid = b.paid || {};
   b.paid[mk] = true;
-  if (b.amount) S.tx.push({ id: uid(), type: 'out', amount: b.amount, date: ymd(today()), label: `${b.name} bill`, cat: S.moneyCats.includes('Bills') ? 'Bills' : S.moneyCats[0], fund: '', billRef: `${b.id}|${mk}` });
+  const due = billDue(b, +mk.slice(0, 4), +mk.slice(5) - 1);
+  if (b.amount) S.tx.push({ id: uid(), type: 'out', amount: b.amount, date: ymd(due < today() ? due : today()), label: `${b.name} bill`, cat: S.moneyCats.includes('Bills') ? 'Bills' : S.moneyCats[0], fund: '', billRef: `${b.id}|${mk}` });
 }
 function unpayBill(b, mk) {
   if (b.paid) delete b.paid[mk];
@@ -679,6 +810,8 @@ document.addEventListener('click', ev => {
   const { act, id } = el.dataset;
   const find = (arr) => arr.find(x => x.id === id);
   switch (act) {
+    case 'undo': undo(); return;
+    case 'redo': redo(); return;
     case 'tab': ui.tab = el.dataset.tab; history.replaceState(null, '', '#' + ui.tab); window.scrollTo(0, 0); break;
     case 'view': ui.view = el.dataset.v; break;
     case 'prev': shift(-1); break;
@@ -688,12 +821,12 @@ document.addEventListener('click', ev => {
     case 'filter': ui.hidden.has(id) ? ui.hidden.delete(id) : ui.hidden.add(id); break;
     case 'close-banner': ui.bannerClosed = true; break;
     case 'add-event': return eventForm(null, el.dataset.date);
-    case 'edit-event': { const e = find(S.events); if (e) eventForm(e); return; }
+    case 'edit-event': { const e = find(S.events); if (e) eventForm(e, null, el.dataset.date); return; }
     case 'toggle-done': {
       const e = find(S.events); if (!e) return;
       if (isRepeat(e)) { e.doneOn = e.doneOn || {}; e.doneOn[el.dataset.date] ? delete e.doneOn[el.dataset.date] : (e.doneOn[el.dataset.date] = true); }
       else e.done = !e.done;
-      save(); break;
+      mark(`${isDone(e, el.dataset.date) ? 'Ticked' : 'Unticked'} “${e.title}”`); save(); break;
     }
     case 'mprev': case 'mnext': { const d = new Date(ui.moneyMonth); d.setMonth(d.getMonth() + (act === 'mnext' ? 1 : -1)); ui.moneyMonth = d; break; }
     case 'mtoday': { const d = today(); d.setDate(1); ui.moneyMonth = d; break; }
@@ -710,8 +843,8 @@ document.addEventListener('click', ev => {
     case 'edit-fund': { const f = find(S.funds); if (f) fundForm(f); return; }
     case 'add-bill': return billForm(null);
     case 'edit-bill': { const b = find(S.bills); if (b) billForm(b); return; }
-    case 'pay-bill': { const b = find(S.bills); if (b) { payBill(b, el.dataset.mk); save(); } break; }
-    case 'unpay-bill': { const b = find(S.bills); if (b) { unpayBill(b, el.dataset.mk); save(); } break; }
+    case 'pay-bill': { const b = find(S.bills); if (b) { payBill(b, el.dataset.mk); saveWithUndo(`Marked ${b.name} paid`); } break; }
+    case 'unpay-bill': { const b = find(S.bills); if (b) { unpayBill(b, el.dataset.mk); saveWithUndo(`Marked ${b.name} unpaid`); } break; }
     case 'notify-on':
       Notification.requestPermission().then(() => { render(); notifyDue(); });
       return;
@@ -739,23 +872,33 @@ document.addEventListener('click', ev => {
         else if (r && r.ok) alert('A test was sent a few minutes ago — check your inbox (and Spam) ♡');
       });
       return;
+    case 'restore-point': {
+      const pt = restorePoints().find(p => p.day === el.dataset.day); if (!pt) return;
+      if (!confirm(`Go back to how everything was at the start of ${el.dataset.label}? (You can Undo this.)`)) return;
+      S = keepDeviceFields(hydrate(JSON.parse(pt.snap)) || defaults());
+      saveWithUndo(`Went back to ${el.dataset.label}`); break;
+    }
     case 'export-backup': download(`planner-backup-${ymd(today())}.json`, S); return;
     case 'import-backup': $('#importFile').click(); return;
     case 'reset':
-      if (confirm('Erase ALL plans, money entries and bills on this device? This cannot be undone (unless you have a backup).')) { forgetEmail(S.settings.email); S = defaults(); save(); }
+      if (confirm('Erase ALL plans, money entries and bills on this device?\n\nYou can still get them back with Undo, or from “Go back to an earlier day” in Settings.')) {
+        const keep = {}; DEVICE_FIELDS.forEach(k => { keep[k] = S.settings[k]; });
+        S = defaults(); Object.assign(S.settings, keep);
+        saveWithUndo('Erased everything');
+      }
       break;
     case 'add-cat': {
       const colors = ['#a8c3c9', '#c9ae96', '#b7a6d6', '#e6a6a0', '#a6cfb8'];
       S.categories.push({ id: uid(), name: 'New category', color: colors[S.categories.length % colors.length] });
-      save(); break;
+      mark('Added a category'); save(); break;
     }
     case 'del-cat': {
       if (S.categories.length <= 1) { alert('Keep at least one category ✿'); return; }
       const c = find(S.categories), used = S.events.filter(e => e.cat === id).length;
       const rest = S.categories.filter(x => x.id !== id);
-      if (!confirm(`Delete “${c.name}”?${used ? ` Its ${plural(used, 'plan')} will move to “${rest[0].name}”.` : ''}`)) return;
       S.events.forEach(e => { if (e.cat === id) e.cat = rest[0].id; });
-      S.categories = rest; ui.hidden.delete(id); save(); break;
+      S.categories = rest; ui.hidden.delete(id);
+      saveWithUndo(`Deleted category “${c.name}”${used ? ` (${plural(used, 'plan')} moved to ${rest[0].name})` : ''}`); break;
     }
     default: return;
   }
@@ -771,6 +914,8 @@ document.addEventListener('change', ev => {
     if (email === S.settings.email) return;
     forgetEmail(S.settings.email);
     S.settings.email = email;
+    persist(); lastSaved = JSON.stringify(S); scheduleSync(); render();   // not an undo step
+    return;
   } else if (t.dataset.set) {
     S.settings[t.dataset.set] = t.dataset.set === 'weekStart' ? Number(t.value) : t.value.trim() || (t.dataset.set === 'currency' ? '₱' : '');
   } else if (t.dataset.catName) {
@@ -787,11 +932,12 @@ document.addEventListener('change', ev => {
       let data;
       try { data = hydrate(JSON.parse(txt)); } catch { data = null; }
       if (!data) return alert('That doesn’t look like a planner backup file.');
-      if (!confirm('Replace everything on this device with this backup?')) return;
-      S = data; save(); render(); alert('Restored ✿');
+      if (!confirm('Replace everything on this device with this backup? (You can Undo this.)')) return;
+      S = keepDeviceFields(data); saveWithUndo('Restored from backup file'); render();
     });
     return;
   } else return;
+  mark(t.dataset.set ? 'Changed settings' : t.id === 'moneyCats' ? 'Changed spending categories' : 'Changed a category');
   save(); render();
 });
 
@@ -816,7 +962,7 @@ async function notifyDue() {
     else new Notification(title, { body, icon: 'icon.svg', tag: 'bills' });
   } catch { return; }
   list.forEach(x => { sent[`${x.b.id}|${x.c.mk}`] = t; });
-  S.settings.notified = sent; save();
+  S.settings.notified = sent; persist(); lastSaved = JSON.stringify(S);
 }
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
@@ -824,7 +970,15 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); notifyDue(); syncReminders(); } });
 
+document.addEventListener('keydown', ev => {
+  if (!(ev.metaKey || ev.ctrlKey) || ev.key.toLowerCase() !== 'z') return;
+  if (ev.target.closest('input, textarea, select') || modal.open) return;
+  ev.preventDefault();
+  ev.shiftKey ? redo() : undo();
+});
+
 render();
+updateUndoBar();
 notifyDue();
 syncReminders();
 })();

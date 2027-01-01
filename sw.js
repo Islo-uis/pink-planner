@@ -1,6 +1,6 @@
 // Tiny service worker: lets the planner open offline and show notifications.
 // Network first, so a new version on GitHub Pages shows up right away.
-const CACHE = 'pink-planner-v2';
+const CACHE = 'pink-planner-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {

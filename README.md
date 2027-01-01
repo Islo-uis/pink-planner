@@ -7,6 +7,8 @@ A soft, retro-pink planner that runs on GitHub Pages. No server and no sign-up.
 - **Bills (Bayrunon)**: monthly bills with a due day. A reminder banner shows when one is close, and you can turn on pop-up notifications. Marking a bill paid also logs it as spending.
 - **Email reminders**: type your email in *Settings* and you get an email on the morning a bill is coming up. Bills you mark paid are skipped.
 
+- **Fix any mistake**: everything can be edited. That includes paid months on a bill and skipping a single day of a repeating plan. Every change can be taken back with **↶ Undo** (or Cmd/Ctrl+Z), and even *Erase everything* can be undone. *Settings → Fix a mistake* can also take the planner back to how it looked at the start of any of the last 7 days.
+
 Everything you type is saved **in the browser on that device** (localStorage). Use *Settings → Download backup* now and then, and *Restore from backup* to move to another phone or laptop.
 
 ---
